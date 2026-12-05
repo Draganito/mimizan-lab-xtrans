@@ -156,54 +156,6 @@ pub fn bank(prior: Prior) -> Vec<Prior> {
     priors
 }
 
-/// Priors for a Bayer tile: the fitted prior, the same four chrominance
-/// scales as [`bank`], and eight directions of the wider two.
-///
-/// The directions notch the Nyquist lines ([`Prior::notch_nyquist`]).
-/// Those lines are where a Bayer chrominance is carried, so the
-/// directions of [`bank`] are not used here: they would read a colour
-/// edge as luminance.
-pub fn bayer_bank(prior: Prior) -> Vec<Prior> {
-    let colour = |f: f64| Prior { chroma: [prior.chroma[0] * f, prior.chroma[1] * f], ..prior };
-    let mut priors = vec![prior];
-    priors.extend([0.0625, 0.25, 4.0, 16.0].map(colour));
-    for f in [4.0, 16.0] {
-        let aimed = colour(f);
-        for j in 0..8 {
-            priors.push(Prior {
-                oriented: Some((std::f64::consts::PI * j as f64 / 8.0, 8.0)),
-                notch_nyquist: true,
-                ..aimed
-            });
-        }
-    }
-    priors
-}
-
-/// The three channels of a Bayer mosaic, the same steps as an X-Trans
-/// file: the prior the mosaic makes most probable, the Bayer bank, and
-/// the colour sharpened at its edges, all under the sRGB curve and mapped
-/// back. `separated` hears the share of the bank that is done. `tile` is
-/// the Bayer pattern repeated across 6×6, with its corner on the frame's
-/// origin.
-pub fn separate_bayer(m: &Plane, tile: &XTile, separated: &dyn Fn(f64)) -> crate::plane::Rgb {
-    let tone = xtrans::Curve::Srgb;
-    let p = XParams::default();
-    let start = Prior { lens: 0.3, ..Prior::default() };
-    let curved = tone.mosaic(m);
-    let prior = xtrans::fit_prior(&curved, tile, &p, start, 8, [true; 6]);
-    let sep = xtrans::separate_bank_watched(
-        &curved,
-        tile,
-        &p,
-        &bayer_bank(prior),
-        &Selection::default(),
-        separated,
-    );
-    let sep = xtrans::refine(&curved, tile, &sep, &xtrans::Refine::default());
-    sep.mapped(|v| tone.back(v)).rgb()
-}
-
 /// The picture of an X-Trans mosaic. `say` is told what is being done.
 pub fn develop(img: &RawImage, settings: &Settings, say: &dyn Fn(&str)) -> Result<Developed, String> {
     develop_watched(img, settings, say, &|_| {})
@@ -392,16 +344,5 @@ mod tests {
             assert_eq!((q.noise, q.lens), (0.001, 0.25));
             assert_eq!((q.alpha, q.f0), (1.0, found.f0));
         }
-    }
-
-    #[test]
-    fn the_bayer_bank_notches_only_its_directions() {
-        let found = Prior { chroma: [0.02, 0.04], noise: 0.016, lens: 0.5, ..Prior::default() };
-        let priors = bayer_bank(found);
-        assert_eq!(priors.len(), 21);
-        assert!(priors[..5].iter().all(|q| q.oriented.is_none() && !q.notch_nyquist));
-        assert!(priors[5..].iter().all(|q| q.oriented.is_some() && q.notch_nyquist));
-        assert!(priors[5..13].iter().all(|q| q.chroma == [0.08, 0.16]));
-        assert!(priors[13..].iter().all(|q| q.chroma == [0.32, 0.64]));
     }
 }

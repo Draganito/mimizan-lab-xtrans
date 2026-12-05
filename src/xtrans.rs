@@ -308,6 +308,12 @@ pub struct Prior {
     /// exponent of `cos²` that holds the spectrum to it. The slow part of
     /// the picture, below 0.03 c/px, is left as it is without a direction.
     pub oriented: Option<(f64, f64)>,
+    /// Hold the luminance off the Nyquist lines. On a Bayer tile those
+    /// lines are the chrominance carriers, and a direction along an edge
+    /// would otherwise spend them on luminance. The chrominance keeps the
+    /// direction, so colour stays wide along the edge and narrow across
+    /// it. Off for an X-Trans tile, whose carriers sit beside the lines.
+    pub notch_nyquist: bool,
 }
 
 impl Default for Prior {
@@ -320,6 +326,7 @@ impl Default for Prior {
             noise: 1e-4,
             lens: 0.0,
             oriented: None,
+            notch_nyquist: false,
         }
     }
 }
@@ -347,7 +354,12 @@ impl Prior {
             }
             _ => 1.0,
         };
-        (lens * dir * base.powf(-self.alpha / 2.0), lens * dir * base.powf(-self.alpha_c / 2.0))
+        // A Nyquist bin is one of the two signs of half the sampling
+        // rate. With the notch, luminance there falls to the same floor
+        // the direction uses across an edge; the chrominance is unchanged.
+        let lum =
+            if self.notch_nyquist && (fu.abs() >= 0.5 - 1e-9 || fv.abs() >= 0.5 - 1e-9) { 1e-3 } else { dir };
+        (lens * lum * base.powf(-self.alpha / 2.0), lens * dir * base.powf(-self.alpha_c / 2.0))
     }
 }
 
@@ -1887,6 +1899,24 @@ mod tests {
 
     fn fuji() -> XTile {
         XTile::from_name(FUJI).unwrap()
+    }
+
+    /// A direction with the Nyquist notch keeps the chrominance and drops
+    /// the luminance on a carrier bin, and agrees with the plain direction
+    /// everywhere else.
+    #[test]
+    fn a_bayer_direction_keeps_the_carriers_for_colour() {
+        let along_x = Prior { oriented: Some((0.0, 8.0)), ..Prior::default() };
+        let notched = Prior { notch_nyquist: true, ..along_x };
+        let (tw, th) = (36, 36);
+        let (l0, c0) = along_x.bin_power(tw / 2, 0, tw, th);
+        let (l1, c1) = notched.bin_power(tw / 2, 0, tw, th);
+        assert!((c0 - c1).abs() <= c0.abs() * 1e-12, "chrominance {c0} {c1}");
+        assert!(l1 < l0 * 1e-2, "luminance at the carrier {l0} -> {l1}");
+        let (a, b) = along_x.bin_power(6, 3, tw, th);
+        let (c, d) = notched.bin_power(6, 3, tw, th);
+        assert_eq!((a, b), (c, d));
+        assert!(!Prior::default().notch_nyquist);
     }
 
     /// The carriers the module's header names, with their amplitudes, and
